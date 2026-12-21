@@ -55,6 +55,13 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end }}
 
 {{/*
+Default Slurm account IDs for upgrades that reuse values from older charts.
+*/}}
+{{- define "slurm.slurmUser" -}}
+{{- mergeOverwrite (dict "uid" 401 "gid" 401) (.Values.slurmUser | default dict) | toYaml -}}
+{{- end -}}
+
+{{/*
 Format image reference from image object.
 */}}
 {{- define "slurm.format-image" -}}
@@ -80,6 +87,40 @@ Format container object.
 {{- $container := omit . "image" -}}
 {{- $_ := set $container "image" (include "slurm.format-image" .image) -}}
 {{ toYaml $container }}
+{{- end -}}
+
+{{/*
+Default a helper container's image and pull policy to its main container's,
+avoiding an extra image pull. An unset image reuses the main image. A partial
+image inherits what it leaves unset from the main image: the repository when
+it sets none (e.g. only a tag), and the tag and digest when it sets neither
+(e.g. only a mirror repository). A string main image has no parts to inherit,
+so a partial image fails and must be set in full.
+Usage: include "slurm.inherit-image" (dict "container" $helper "main" $main)
+*/}}
+{{- define "slurm.inherit-image" -}}
+{{- $container := .container -}}
+{{- $main := .main -}}
+{{- $image := get $container "image" -}}
+{{- if not $image -}}
+  {{- $_ := set $container "image" $main.image -}}
+{{- else if kindIs "map" $image -}}
+  {{- $mainImage := $main.image -}}
+  {{- $partial := or (not $image.repository) (and (not $image.tag) (not $image.digest)) -}}
+  {{- if and $partial (kindIs "string" $mainImage) -}}
+    {{- fail (printf "a partial image cannot inherit from the string image %q; set the repository and the tag or digest" $mainImage) -}}
+  {{- end -}}
+  {{- $image = deepCopy $image -}}
+  {{- if not $image.repository -}}
+    {{- $_ := set $image "repository" $mainImage.repository -}}
+  {{- end -}}
+  {{- if and (not $image.tag) (not $image.digest) -}}
+    {{- $_ := set $image "tag" $mainImage.tag -}}
+    {{- $_ := set $image "digest" $mainImage.digest -}}
+  {{- end -}}
+  {{- $_ := set $container "image" $image -}}
+{{- end -}}
+{{- $_ := set $container "imagePullPolicy" (get $container "imagePullPolicy" | default $main.imagePullPolicy) -}}
 {{- end -}}
 
 {{/*

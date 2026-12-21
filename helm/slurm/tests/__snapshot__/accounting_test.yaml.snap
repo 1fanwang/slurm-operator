@@ -22,9 +22,13 @@ manifest should match snapshot:
         name: test-release-slurm-auth-slurm
       slurmdbd:
         args: []
+        env: []
         image: ghcr.io/slinkyproject/slurmdbd:v1.2.3
         imagePullPolicy: IfNotPresent
         resources: {}
+        securityContext:
+          runAsGroup: 401
+          runAsUser: 401
       storageConfig:
         database: slurm_acct_db
         host: mariadb
@@ -48,4 +52,8 @@ manifest should match snapshot:
             kubernetes.io/os: linux
           priorityClassName: ""
           resources: {}
+          securityContext:
+            fsGroup: 401
+            runAsGroup: 401
+            runAsUser: 401
           tolerations: []

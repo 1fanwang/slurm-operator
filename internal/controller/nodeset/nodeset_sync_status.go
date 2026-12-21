@@ -27,12 +27,14 @@ import (
 	"k8s.io/utils/set"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
+	slurmerrors "github.com/SlinkyProject/slurm-client/pkg/errors"
+
 	slinkyv1beta1 "github.com/SlinkyProject/slurm-operator/api/v1beta1"
 	"github.com/SlinkyProject/slurm-operator/internal/builder/labels"
 	"github.com/SlinkyProject/slurm-operator/internal/controller/nodeset/slurmcontrol"
 	nodesetutils "github.com/SlinkyProject/slurm-operator/internal/controller/nodeset/utils"
 	"github.com/SlinkyProject/slurm-operator/internal/defaults"
-	"github.com/SlinkyProject/slurm-operator/internal/utils"
+	"github.com/SlinkyProject/slurm-operator/internal/utils/batch"
 	"github.com/SlinkyProject/slurm-operator/internal/utils/historycontrol"
 	"github.com/SlinkyProject/slurm-operator/internal/utils/mathutils"
 	"github.com/SlinkyProject/slurm-operator/internal/utils/objectutils"
@@ -50,10 +52,6 @@ func (r *NodeSetReconciler) syncStatus(
 	hash string,
 	errs ...error,
 ) error {
-	if err := r.slurmControl.RefreshNodeCache(ctx, nodeset); err != nil && !errors.Is(err, slurmcontrol.ErrNoSlurmClient) {
-		errs = append(errs, err)
-	}
-
 	if err := r.syncSlurmStatus(ctx, nodeset, pods); err != nil {
 		errs = append(errs, err)
 	}
@@ -77,15 +75,14 @@ func (r *NodeSetReconciler) syncSlurmStatus(
 ) error {
 	syncSlurmStatusFn := func(i int) error {
 		pod := pods[i]
-		if !podutils.IsHealthy(pod) {
-			return nil
-		}
-		if err := r.slurmControl.UpdateNodeWithPodInfo(ctx, nodeset, pod); err != nil && !errors.Is(err, slurmcontrol.ErrNoSlurmClient) {
+		if err := r.slurmControl.UpdateNodeWithPodInfo(ctx, nodeset, pod); err != nil &&
+			!errors.Is(err, slurmcontrol.ErrNoSlurmClient) &&
+			!errors.Is(err, slurmerrors.ErrNotFound) {
 			return err
 		}
 		return nil
 	}
-	if _, err := utils.SlowStartBatch(len(pods), utils.SlowStartInitialBatchSize, syncSlurmStatusFn); err != nil {
+	if _, err := batch.ConcurrentStartBatchDefault(ctx, len(pods), syncSlurmStatusFn); err != nil {
 		return err
 	}
 
@@ -139,17 +136,17 @@ func (r *NodeSetReconciler) syncNodeSetStatus(
 	}
 	newStatus.Conditions = append(newStatus.Conditions, nodeset.Status.Conditions...)
 
-	if err := r.applyReservationCondition(ctx, nodeset, &newStatus.Conditions); err != nil {
-		return err
-	}
+	// A failure leaves the reservation condition as it was. It must not hold
+	// back the rest of the status, so it is only reported after the update.
+	reservationErr := r.applyReservationCondition(ctx, nodeset, &newStatus.Conditions)
 
 	if apiequality.Semantic.DeepEqual(nodeset.Status, newStatus) {
 		logger.V(2).Info("NodeSet Status has not changed, skipping status update", "status", nodeset.Status)
-		return nil
+		return reservationErr
 	}
 
 	if err := r.updateNodeSetStatus(ctx, nodeset, &newStatus); err != nil {
-		return err
+		return utilerrors.NewAggregate([]error{reservationErr, err})
 	}
 
 	key := objectutils.KeyFunc(nodeset)
@@ -161,7 +158,7 @@ func (r *NodeSetReconciler) syncNodeSetStatus(
 		durationStore.Push(key, 10*time.Second)
 	}
 
-	return nil
+	return reservationErr
 }
 
 type replicaStatus struct {
@@ -209,10 +206,10 @@ func (r *NodeSetReconciler) calculateReplicaStatus(
 			}
 		}
 	}
-	if nodeset != nil && nodeset.Spec.ScalingMode == slinkyv1beta1.ScalingModeStatefulset {
+	if nodeset != nil && nodeset.Spec.ScaleStrategy.Mode == slinkyv1beta1.ScalingModeStatefulset {
 		status.Unavailable = mathutils.Clamp(status.Replicas-status.Available, 0, status.Replicas)
 		status.Desired = ptr.Deref(nodeset.Spec.Replicas, defaults.DefaultNodeSetReplicas)
-	} else if nodeset != nil && nodeset.Spec.ScalingMode == slinkyv1beta1.ScalingModeDaemonset {
+	} else if nodeset != nil && nodeset.Spec.ScaleStrategy.Mode == slinkyv1beta1.ScalingModeDaemonset {
 		desiredNodes, err := r.getDesiredNodeCountForDaemonSet(ctx, nodeset)
 		if err != nil {
 			return status, fmt.Errorf("failed to get desired node count for daemon set: %w", err)
@@ -253,16 +250,21 @@ func (r *NodeSetReconciler) calculateReplicaStatus(
 //     the condition will be present on a NodeSet with status = false and LastTransitionTime will match the new start
 //     time as defined in the NodeSet spec.
 func (r *NodeSetReconciler) calculateReservationCondition(ctx context.Context, nodeset *slinkyv1beta1.NodeSet, conditions []metav1.Condition) (*metav1.Condition, error) {
+	nodesetIsScheduled := nodeset.Spec.UpdateStrategy.Type == slinkyv1beta1.ScheduledUpdateNodeSetStrategyType
+	nodeSetHasReplicas := ptr.Deref(nodeset.Spec.Replicas, defaults.DefaultNodeSetReplicas) > 0
+
+	// The condition only applies to NodeSets with a reservation, do not
+	// depend on the Slurm API for the others.
+	if !nodesetIsScheduled || !nodeSetHasReplicas {
+		return nil, nil //nolint:nilnil
+	}
+
 	reservationExists, err := r.slurmControl.CheckReservationForNodeSet(ctx, nodeset)
 	if err != nil && !errors.Is(err, slurmcontrol.ErrNoSlurmClient) {
 		return nil, err
 	}
 
-	nodesetIsScheduled := nodeset.Spec.UpdateStrategy.Type == slinkyv1beta1.ScheduledUpdateNodeSetStrategyType
-	nodeSetHasReplicas := ptr.Deref(nodeset.Spec.Replicas, defaults.DefaultNodeSetReplicas) > 0
-
-	if !nodesetIsScheduled || !nodeSetHasReplicas ||
-		(reservationExists && !nodeset.DeletionTimestamp.IsZero()) {
+	if reservationExists && !nodeset.DeletionTimestamp.IsZero() {
 		return nil, nil //nolint:nilnil
 	}
 
@@ -343,7 +345,8 @@ func (r *NodeSetReconciler) applyReservationCondition(ctx context.Context, nodes
 // Add a node pin if pod is scheduled and running.
 // Clear the node pin if the node was deleted, or the pod template no longer matches the node.
 func (r *NodeSetReconciler) calculateOrdinalToNode(ctx context.Context, nodeset *slinkyv1beta1.NodeSet, pods []*corev1.Pod) (map[string]string, error) {
-	if !nodeset.Spec.PinToNode || nodeset.Spec.ScalingMode == slinkyv1beta1.ScalingModeDaemonset {
+	isPinToNode := ptr.Deref(nodeset.Spec.ScaleStrategy.StatefulSet.PinToNode, defaults.DefaultNodeSetPinToNode)
+	if !isPinToNode || nodeset.Spec.ScaleStrategy.Mode == slinkyv1beta1.ScalingModeDaemonset {
 		return nil, nil //nolint:nilnil
 	}
 
@@ -513,7 +516,7 @@ func (r *NodeSetReconciler) updateNodeSetPodPDBLabels(
 		}
 		return nil
 	}
-	if _, err := utils.SlowStartBatch(len(pods), utils.SlowStartInitialBatchSize, syncPodPDBLabelsFn); err != nil {
+	if _, err := batch.ConcurrentStartBatchDefault(ctx, len(pods), syncPodPDBLabelsFn); err != nil {
 		return err
 	}
 

@@ -125,6 +125,10 @@ clean: ## Clean executable files.
 
 KIND_CLUSTER_NAME ?= slurm-operator-dev
 
+.PHONY: kind-image
+kind-image: ## Print the pinned Kind node image for KUBERNETES_VERSION.
+	@./hack/kind.sh --print-image
+
 .PHONY: kind-start
 kind-start: ## Create a Kind cluster and deploy the Slurm Operator stack.
 	./hack/kind.sh --core $(KIND_CLUSTER_NAME)
@@ -154,6 +158,7 @@ debug: values-dev deploy-crds ## Run Delve-enabled Slurm Operator components and
 ## Location to install dependencies to
 LOCALBIN ?= $(shell pwd)/bin
 E2E_ARTIFACTS_DIR ?= $(shell pwd)/e2e-artifacts
+E2E_KUBE_CONTEXT ?= kind-$(KIND_CLUSTER_NAME)
 
 $(LOCALBIN):
 	mkdir -p $(LOCALBIN)
@@ -233,7 +238,7 @@ GOTESTSUM_VERSION ?= v1.13.0
 # Written by `make govulncheck`: CSV (see file header comments). CI uploads as an artifact.
 GOVULNCHECK_REPORT ?= govulncheck-vulns.csv
 
-GOLANGCI_LINT_VERSION ?= v2.11.1
+GOLANGCI_LINT_VERSION ?= v2.14.0
 GOLANGCI_LINT_BASE_REV ?= HEAD
 HELM_DOCS_VERSION ?= v1.14.2
 PANDOC_VERSION ?= 3.9
@@ -334,7 +339,7 @@ endif
 .PHONY: install-dev
 install-dev: ## Install binaries for development environment.
 	go install github.com/go-delve/delve/cmd/dlv@latest
-	go install sigs.k8s.io/kind@latest
+	go install sigs.k8s.io/kind@v0.33.0
 	go install sigs.k8s.io/cloud-provider-kind@latest
 
 .PHONY: helm-validate
@@ -396,7 +401,7 @@ generate: controller-gen ## Generate code containing DeepCopy, DeepCopyInto, and
 .PHONY: generate-docs
 generate-docs: pandoc-bin
 # Use pandoc to generate index.rst from README.md
-	$(PANDOC) --quiet README.md -o docs/index.rst
+	$(PANDOC) --quiet --from=markdown+alerts README.md -o docs/index.rst
 
 # Add a newline at the base of index.rst
 	printf '\n' >> docs/index.rst
@@ -537,6 +542,7 @@ $(LOCALBUILD):
 
 .PHONY: sphinx-build
 sphinx-build: sphinx-install $(LOCALBIN) $(LOCALBUILD)
+	git fetch -Ppft origin '+refs/heads/*:refs/remotes/origin/*'
 	source $(LOCALBIN)/sphinx-venv/bin/activate ;\
 	sphinx-multiversion docs $(LOCALBUILD) ;\
 	deactivate ;\
@@ -559,7 +565,7 @@ test: envtest ## Run tests.
 	$(eval ENVTEST_ASSETS := $(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path))
 	chmod -R -f u+w "$(ENVTEST_ASSETS)"
 	KUBEBUILDER_ASSETS="$(ENVTEST_ASSETS)" \
-	go test `go list ./... | grep -v "/api" | grep -v "/e2e" | grep -v '/test'` -v -coverprofile cover.out
+	go test `go list ./... | grep -v "/api" | grep -v "/e2e" | grep -v '/testutils'` -v -coverprofile cover.out
 	go tool cover -func cover.out
 	go tool cover -html cover.out -o cover.html
 	@percentage=$$(go tool cover -func=cover.out | grep ^total | awk '{print $$3}' | tr -d '%'); \
@@ -571,14 +577,14 @@ test: envtest ## Run tests.
 
 ## Launch end-to-end tests
 ##
-## Running e2e tests requires that the current Kubeconfig references a cluster
-## with Slurm-operator and its CRDs installed. Test-only dependencies are added
-## to the current cluster without replacing the developer Slurm installation.
+## E2E_KUBE_CONTEXT must name a cluster with Slurm-operator and its CRDs installed.
+## Test-only dependencies are added to that cluster without replacing the developer
+## Slurm installation.
 .PHONY: test-e2e
-test-e2e: $(GOTESTSUM)
-	./hack/kind.sh --existing-cluster --extras
+test-e2e: $(GOTESTSUM) ## Run end-to-end tests against E2E_KUBE_CONTEXT.
 	mkdir -p "$(E2E_ARTIFACTS_DIR)"
-	E2E_ARTIFACTS_DIR="$(E2E_ARTIFACTS_DIR)" $(GOTESTSUM) \
+	E2E_ARTIFACTS_DIR="$(E2E_ARTIFACTS_DIR)" E2E_KUBE_CONTEXT="$(E2E_KUBE_CONTEXT)" \
+		./hack/test-e2e.sh $(GOTESTSUM) \
 		--format testname \
 		--junitfile "$(E2E_ARTIFACTS_DIR)/junit.xml" \
 		--jsonfile "$(E2E_ARTIFACTS_DIR)/test-output.json" \

@@ -14,17 +14,14 @@ manifest should match snapshot:
       controllerRef:
         name: test-release-slurm
       logfile:
-        image: docker.io/library/alpine:latest
+        image: ghcr.io/slinkyproject/slurmd:v1.2.3
         imagePullPolicy: IfNotPresent
         resources: {}
-      ordinalPadding: 0
       oversubscribeNode: false
       partition:
         enabled: false
-      pinToNode: false
       pruneSlurmNodeRecords: Never
       replicas: 1
-      scalingMode: StatefulSet
       slurmd:
         args: []
         env: []
@@ -33,6 +30,8 @@ manifest should match snapshot:
         lifecycle: {}
         resources: {}
         volumeMounts: []
+      ssh:
+        enabled: false
       syncTopology: true
       template:
         metadata:

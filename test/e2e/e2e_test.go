@@ -5,12 +5,12 @@ package e2e
 
 import (
 	"flag"
+	"fmt"
 	"os"
+	"path/filepath"
 	"testing"
 
-	"sigs.k8s.io/e2e-framework/klient/conf"
 	"sigs.k8s.io/e2e-framework/pkg/env"
-	"sigs.k8s.io/e2e-framework/pkg/envconf"
 	"sigs.k8s.io/e2e-framework/pkg/types"
 
 	"github.com/SlinkyProject/slurm-operator/test"
@@ -25,21 +25,46 @@ func parseE2EFlags(imageConfig *test.SlurmImageConfig) {
 // TestMain configures the environment within which all e2e-tests are run
 func TestMain(m *testing.M) {
 	parseE2EFlags(&test.SlurmImage)
+	os.Exit(runTests(m))
+}
 
-	path := conf.ResolveKubeConfigFile()
-	cfg := envconf.NewWithKubeConfig(path)
+func runTests(m *testing.M) int {
+	dir, err := os.MkdirTemp("", "slurm-operator-e2e-")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	defer os.RemoveAll(dir)
+	path := filepath.Join(dir, "kubeconfig")
+	cfg, err := test.E2EConfig(path)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	// This also scopes direct go test invocations, including every subprocess.
+	if err := os.Setenv("KUBECONFIG", path); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	if err := os.Setenv("HELM_KUBECONTEXT", cfg.KubeContext()); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
 	test.Testenv = env.NewWithConfig(cfg)
 	test.Basepath = test.GetBasePath()
 
 	// launch package tests
-	os.Exit(test.Testenv.Run(m))
+	return test.Testenv.Run(m)
 }
 
 func TestSlurmChart(t *testing.T) {
 	tests := []struct {
-		name         string
-		install      bool
-		test         bool
+		name    string
+		install bool
+		test    bool
+		// exclusive scenarios change cluster-scoped objects, such as Kubernetes
+		// Node annotations or cordons, so they must not run in parallel.
+		exclusive    bool
 		dependencies []types.Feature
 		config       test.SlurmInstallationConfig
 	}{
@@ -54,25 +79,30 @@ func TestSlurmChart(t *testing.T) {
 			},
 		},
 		{
-			name:    "Install Slurm with accounting",
-			install: true,
-			test:    true,
-			config: test.SlurmInstallationConfig{
-				Accounting: true,
-				Namespace:  "slurm-e2e-accounting",
-			},
-			dependencies: []types.Feature{
-				testMariadbOperator(),
-				applyMariaDBYaml("slurm-e2e-accounting"),
-			},
-		},
-		{
 			name:    "Install Slurm",
 			install: true,
 			test:    true,
 			config: test.SlurmInstallationConfig{
 				Namespace: "slurm-e2e-basic",
+			},
+		},
+		{
+			name:      "Install Slurm with node cordon and topology",
+			install:   true,
+			test:      true,
+			exclusive: true,
+			config: test.SlurmInstallationConfig{
+				Namespace: "slurm-e2e-topology",
 				Topology:  true,
+			},
+		},
+		{
+			name:    "Install Slurm without controller persistence",
+			install: true,
+			test:    true,
+			config: test.SlurmInstallationConfig{
+				Ephemeral: true,
+				Namespace: "slurm-e2e-ephemeral",
 			},
 		},
 		{
@@ -106,26 +136,39 @@ func TestSlurmChart(t *testing.T) {
 			},
 		},
 		{
-			name:    "Install Slurm with Pyxis and Login",
+			name:    "Install Slurm with Pyxis, Login, and Accounting",
 			install: true,
 			test:    true,
 			config: test.SlurmInstallationConfig{
-				Namespace: "slurm-e2e-pyxis",
-				Pyxis:     true,
+				Accounting: true,
+				Login:      true,
+				Pyxis:      true,
+				Namespace:  "slurm-e2e-pyxis-accounting",
+			},
+			dependencies: []types.Feature{
+				testMariadbOperator(),
+				applyMariaDBYaml("slurm-e2e-pyxis-accounting"),
 			},
 		},
 		{
-			name: "Install Slurm with Pyxis, Login, and Accounting",
+			name:    "Install Slurm and exercise HA mode",
+			install: true,
+			test:    true,
 			config: test.SlurmInstallationConfig{
-				Pyxis:      true,
-				Accounting: true,
-				Namespace:  "slurm-e2e-pyxis-accounting",
+				HA:        true,
+				Namespace: "slurm-e2e-ha",
 			},
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			// Parallel subtests wait until every non-parallel sibling has
+			// finished, so exclusive scenarios never overlap with the others.
+			if !tt.exclusive {
+				t.Parallel()
+			}
+
 			steps := getFeaturesFromConfig(tt.install, tt.test, tt.config, tt.dependencies)
 			if len(steps) == 0 {
 				t.Skip("scenario is not configured with any E2E features")

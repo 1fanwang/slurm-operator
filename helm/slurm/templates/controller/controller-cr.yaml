@@ -4,13 +4,18 @@ SPDX-License-Identifier: Apache-2.0
 */}}
 
 {{- $metadata := merge dict (.Values.controller.metadata | default dict) (dict "labels" (fromYaml (include "slurm.labels" .))) -}}
+{{- $slurmUser := include "slurm.slurmUser" . | fromYaml -}}
 {{- $podSpec := .Values.controller.podSpec | default dict -}}
+{{- $securityContext := dict "runAsUser" $slurmUser.uid "runAsGroup" $slurmUser.gid "fsGroup" $slurmUser.gid -}}
+{{- $_ := set $podSpec "securityContext" (mergeOverwrite $securityContext ($podSpec.securityContext | default dict)) -}}
 {{- $imagePullSecrets := concat list ($podSpec | dig "imagePullSecrets" list) (.Values.imagePullSecrets | default list) -}}
 {{- $_ := set $podSpec "imagePullSecrets" $imagePullSecrets -}}
 {{- $priorityClassName := $podSpec | dig "priorityClassName" "" | default (include "slurm.priorityClassName" $ | toString) -}}
 {{- $_ := set $podSpec "priorityClassName" $priorityClassName -}}
 {{- $podTemplate := dict "metadata" $metadata "spec" $podSpec -}}
 {{- $slurmctld := .Values.controller.slurmctld | default dict -}}
+{{- $securityContext := dict "runAsUser" $slurmUser.uid "runAsGroup" $slurmUser.gid -}}
+{{- $_ := set $slurmctld "securityContext" (mergeOverwrite $securityContext ($slurmctld.securityContext | default dict)) -}}
 {{- $reconfigure := .Values.controller.reconfigure | default dict -}}
 {{- $logfile := .Values.controller.logfile | default dict -}}
 ---
@@ -56,6 +61,9 @@ spec:
     {{- if .Values.configFiles }}
     - name: {{ include "slurm.controller.configName" . }}
     {{- end }}{{- /* if .Values.configFiles */}}
+    {{- with .Values.configFileRefs }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}{{- /* with .Values.configFileRefs */}}
     {{- $hasGresConf := hasKey (.Values.configFiles | default dict) "gres.conf" -}}
     {{- if and (include "slurm.vendor.google.a3mega.enabled" .) (not $hasGresConf) }}
     - name: {{ include "slurm.vendor.google.a3mega.configName" . }}
@@ -102,10 +110,10 @@ spec:
     {{- include "slurm.format-container" $slurmctld | nindent 4 }}
   inplaceReconfigure: {{ .Values.controller.inplaceReconfigure }}
   reconfigure:
-    {{- $_ := set $reconfigure "imagePullPolicy" (get $reconfigure "imagePullPolicy" | default $.Values.imagePullPolicy) -}}
+    {{- include "slurm.inherit-image" (dict "container" $reconfigure "main" $slurmctld) }}
     {{- include "slurm.format-container" $reconfigure | nindent 4 }}
   logfile:
-    {{- $_ := set $logfile "imagePullPolicy" (get $logfile "imagePullPolicy" | default $.Values.imagePullPolicy) -}}
+    {{- include "slurm.inherit-image" (dict "container" $logfile "main" $slurmctld) }}
     {{- include "slurm.format-container" $logfile | nindent 4 }}
   {{- include "slurm.format-podTemplate" $podTemplate | nindent 2 }}
   {{- with .Values.controller.ha }}

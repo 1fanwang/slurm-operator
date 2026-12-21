@@ -22,7 +22,7 @@ manifest should match snapshot:
         key: jwt.key
         name: test-release-slurm-auth-jwt
       logfile:
-        image: docker.io/library/alpine:latest
+        image: ghcr.io/slinkyproject/slurmctld:v1.2.3
         imagePullPolicy: IfNotPresent
         resources: {}
       metrics:
@@ -60,9 +60,13 @@ manifest should match snapshot:
         name: test-release-slurm-auth-slurm
       slurmctld:
         args: []
+        env: []
         image: ghcr.io/slinkyproject/slurmctld:v1.2.3
         imagePullPolicy: IfNotPresent
         resources: {}
+        securityContext:
+          runAsGroup: 401
+          runAsUser: 401
       template:
         metadata:
           labels:
@@ -78,4 +82,8 @@ manifest should match snapshot:
             kubernetes.io/os: linux
           priorityClassName: ""
           resources: {}
+          securityContext:
+            fsGroup: 401
+            runAsGroup: 401
+            runAsUser: 401
           tolerations: []

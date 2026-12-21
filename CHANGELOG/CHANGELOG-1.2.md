@@ -1,3 +1,70 @@
+## v1.2.6
+
+### Fixed
+
+- GO-2026-6974 GO-2026-6974 GO-2026-6975.
+- NodeSet's default preStop no longer additionally marks the terminating Slurm
+  node as drain.
+- Fixed cases where the operator and slurmd preStop did not preserve the
+  existing node reason if present.
+- GO-2026-7037 GO-2026-7038 GO-2026-7039 GO-2026-7049 GO-2026-7051 GO-2026-7051
+  GO-2026-7052 GO-2026-7052.
+- Helm vendor patches no longer collapse NodeSet volumeMounts sharing a name.
+- Allow slurmrestd to listen on IPv6 when EnableIPv6 is set.
+- GO-2026-7138.
+
+### Changed
+
+- Building from source now requires Go 1.27.5 or later.
+
+## v1.2.5
+
+### Fixed
+
+- Restapi PDB no longer sets both maxUnavailable and minAvailable.
+- Allow Slurm node status sync for unhealthy pods.
+- GO-2026-5932.
+- GO-2026-6769 GO-2026-6783 GO-2026-6785 GO-2026-6789 GO-2026-6795 GO-2026-6800
+  GO-2026-6804 GO-2026-6889.
+- Respect accounting pod template metadata.
+- GO-2026-6859.
+
+## v1.2.4
+
+### Fixed
+
+- GO-2026-6505 GO-2026-6505 GO-2026-6505.
+- Render GHFM alerts correctly in generated docs.
+- GO-2026-6599 GO-2026-6600 GO-2026-6603 GO-2026-6603 GO-2026-6604 GO-2026-6605
+  GO-2026-6607 GO-2026-6608 GO-2026-6609 GO-2026-6610 GO-2026-6610 GO-2026-6611
+  GO-2026-6611 GO-2026-6612 GO-2026-6612 GO-2026-6613 GO-2026-6617 GO-2026-6617.
+- Fixed cases where `doPodScale` would immediately error if `syncPodUncordon`
+  errored instead of collecting the errors and attempting the rest of the pod
+  operations.
+- Fixed operator mutation request throughput via parallel batching instead of
+  ramping parallel batching.
+- Operator no longer crashes when a NodeSet pod has no annotations.
+- Operator no longer runs out of memory on a NodeSet with very large replicas.
+- GO-2026-6809.
+- Drop the Accounting self-watch that reconciled the wrong objects.
+- Skip empty object patches that wasted CPU and memory.
+- Stop Kind setup when cluster discovery fails.
+- Slurm nodes stay unschedulable while their NodeSet pod terminates.
+- Slurmd keeps its spool directory across container restarts.
+- GO-2026-6860 GO-2026-6866.
+
+### Changed
+
+- Changed max NodeSet pod creations tp 256, from 250.
+- Changed Slurm client HTTP client timeout to 2 minute, from 5 minutes.
+- Stop caching managed fields to reduce memory use.
+- Webhook only caches metadata of pods, and do longer caches Pods (metadata
+  only), Nodes, ConfigMaps, and PVCs.
+- Look up controller and accounting references with field indexes.
+- Pod who have their metadata or status patched are now only cache (e.g. slurmd,
+  slurmctld, and login pods).
+- Stop caching PVCs, PodDisruptionBudgets, and ServiceMonitors.
+
 ## v1.2.3
 
 ### Fixed
