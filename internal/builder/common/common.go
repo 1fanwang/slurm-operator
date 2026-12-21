@@ -40,7 +40,12 @@ func ConfiglessArgs(controller *slinkyv1beta1.Controller) []string {
 // ControllerSlurmdPort returns the SlurmdPort set in the controller's ExtraConf,
 // which overrides the default written to slurm.conf.
 func ControllerSlurmdPort(controller *slinkyv1beta1.Controller) int32 {
-	port, err := strconv.ParseUint(parseSlurmConfKV(controller.Spec.ExtraConf)["slurmdport"], 10, 16)
+	val := parseSlurmConfKV(controller.Spec.ExtraConf)["slurmdport"]
+	// Slurm strips one pair of surrounding double quotes from a value.
+	if len(val) >= 2 && val[0] == '"' && val[len(val)-1] == '"' {
+		val = val[1 : len(val)-1]
+	}
+	port, err := strconv.ParseUint(val, 10, 16)
 	if err != nil || port == 0 {
 		return SlurmdPort
 	}

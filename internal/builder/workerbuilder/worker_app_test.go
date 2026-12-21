@@ -109,6 +109,11 @@ func TestBuilder_BuildWorkerPodTemplate_SlurmdPort(t *testing.T) {
 			want:      6828,
 		},
 		{
+			name:      "quoted",
+			extraConf: `SlurmdPort="6828"`,
+			want:      6828,
+		},
+		{
 			name:      "out of range",
 			extraConf: "SlurmdPort=70000",
 			want:      common.SlurmdPort,
